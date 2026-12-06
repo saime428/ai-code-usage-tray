@@ -19,7 +19,7 @@ const os = require('os');
 const path = require('path');
 const { execFile, execFileSync } = require('child_process');
 const { Worker } = require('worker_threads');
-const { DEFAULT_ROOT, DEFAULT_STATUS_DIR } = require('./lib/usage');
+const { DEFAULT_ROOT, DEFAULT_STATUS_DIR, discoverDesktopData } = require('./lib/usage');
 const { DEFAULT_CODEX_ROOT } = require('./lib/codex-usage');
 const { DEFAULT_GROK_ROOT } = require('./lib/grok-usage');
 const { DEFAULT_ANTIGRAVITY_HOME } = require('./lib/antigravity-usage');
@@ -249,13 +249,19 @@ function cleanupDesktopSnapshot(snapshotRoot, tempRoot, retries = 15) {
 }
 
 async function readClaudeDesktopConversation() {
-  const signature = cacheSignature(DEFAULT_INDEXED_DB_ROOT);
+  const discoveredIndexedDb = path.join(path.dirname(discoverDesktopData().usagePath), 'IndexedDB');
+  let indexedDbRoot = discoveredIndexedDb;
+  let signature = cacheSignature(indexedDbRoot);
+  if (!signature && indexedDbRoot !== DEFAULT_INDEXED_DB_ROOT) {
+    indexedDbRoot = DEFAULT_INDEXED_DB_ROOT;
+    signature = cacheSignature(indexedDbRoot);
+  }
   if (!signature) return null;
   if (signature === claudeDesktopCache.signature) return claudeDesktopCache.conversation;
   const tempRoot = app.getPath('temp');
   let snapshotRoot;
   try {
-    snapshotRoot = createSnapshot(DEFAULT_INDEXED_DB_ROOT, tempRoot);
+    snapshotRoot = createSnapshot(indexedDbRoot, tempRoot);
     const conversation = await runDesktopCacheProbe(snapshotRoot);
     claudeDesktopCache = { signature, conversation };
     return conversation;
@@ -806,7 +812,7 @@ async function collectAllUsage() {
   }
   const identitiesAfter = detectIdentities();
   const [oauthRateLimits, desktopConversation] = await Promise.all([oauthPromise, desktopPromise]);
-  const snapshot = { collectedAt, ranges };
+  const snapshot = { collectedAt, ranges, appVersion: app.getVersion() };
   for (const id of PROVIDER_IDS) {
     snapshot[id] = collectedProvider(id, local && local[id], localError, collectedAt, ranges[id]);
   }
@@ -1377,6 +1383,8 @@ function copyDiagnostics() {
 
 function quickMenuTemplate(includePaths) {
   const items = [
+    { label: `AI Code Usage Tray v${app.getVersion()}`, enabled: false },
+    { type: 'separator' },
     { label: '打开完整面板', click: () => togglePanel(includePaths ? 'tray' : settings.floatingPosition) },
     { label: '打开用量报表', click: openReportWindow },
     { label: '刷新', click: refreshUsage },
@@ -1665,7 +1673,7 @@ ipcMain.handle('open-session', async (event, session) => {
     throw new Error('无法打开桌面客户端');
   }
   panelWin.hide();
-  return { exact: true };
+  return { exact: Boolean(target.exact) };
 });
 
 app.on('before-quit', () => {

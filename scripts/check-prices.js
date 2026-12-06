@@ -41,7 +41,7 @@ const OFFICIAL = {
 };
 // Gemini sections that aren't chat models: their prices are per image, second or song,
 // and an id like gemini-2.5-flash-image would prefix-match a text row.
-const GEMINI_NOT_TEXT = /image|tts|live|audio|transcribe|embedding|robotics|omni|veo|lyria|gemma/i;
+const GEMINI_NOT_TEXT = /image|tts|live|audio|transcribe|embedding|robotics|omni|veo|lyria|gemma|genie|banana|decision/i;
 const FETCH_TIMEOUT_MS = 30_000;
 // Stay under Codex's 272k long-context tier so costOf() doesn't apply that 2x. This also sits
 // exactly on Claude Haiku 5.5's 100,000 boundary, which is not over: raising N would compare
@@ -110,6 +110,24 @@ function tableAfter(md, marker) {
   const rows = [];
   for (let i = first + 2; i < lines.length && lines[i].startsWith('|'); i++) {
     rows.push(Object.fromEntries(cells(lines[i]).map((cell, j) => [header[j], cell])));
+  }
+  return rows;
+}
+
+// All markdown pipe tables between `marker` and the next heading matching `stopPattern`.
+function tablesAfter(md, marker, stopPattern = /^### /) {
+  const start = md.indexOf(marker);
+  if (start < 0) return [];
+  const lines = md.slice(start).split('\n');
+  const cells = (line) => line.split('|').slice(1, -1).map((cell) => cell.trim());
+  const rows = [];
+  for (let i = 1; i < lines.length; i++) {
+    if (stopPattern.test(lines[i])) break;
+    if (!lines[i].startsWith('|')) continue;
+    const header = cells(lines[i]);
+    for (i += 2; i < lines.length && lines[i].startsWith('|'); i++) {
+      rows.push(Object.fromEntries(cells(lines[i]).map((cell, j) => [header[j], cell])));
+    }
   }
   return rows;
 }
@@ -194,20 +212,33 @@ async function checkOfficial() {
   }
 
   const openai = await officialPage(OFFICIAL.openai);
-  const standard = tableAfter(openai, '### Standard pricing data');
-  const cyber = tableAfter(openai, 'Cyber models');
+  const standard = tablesAfter(openai, '### Standard pricing data');
+  const cyber = tableAfter(openai, 'Specialized models').filter((row) => /cyber/i.test(row.Category || ''));
   if (!standard.length) blind.push(`${OFFICIAL.openai}: no "Standard pricing data" table`);
   if (!cyber.length) blind.push(`${OFFICIAL.openai}: no "Cyber models" table`);
   const codexSeen = new Set();
+  const codexKey = (row) => Object.keys(codex.PRICES).find((key) => codex.PRICES[key] === row);
   for (const row of [...standard, ...cyber]) {
-    const id = String(row.Model).replace(/\s*\(.*\)$/, '');
+    const rawModel = String(row.Model || '');
+    const isLongRow = /\(long context\)/i.test(rawModel);
+    const id = rawModel.replace(/\s*\(.*\)$/, '');
     // Whatever our priceFor resolves — aliases and longer siblings included — must price as
     // the page says; the rest are models Codex doesn't offer (coverage is checked below).
-    if (!codex.priceFor(id)) continue;
+    const resolved = codex.priceFor(id);
+    if (!resolved) continue;
     codexSeen.add(id);
+    const resolvedKey = codexKey(resolved);
+    if (resolvedKey) codexSeen.add(resolvedKey);
     const cost = (tokens) => codex.costOf(id, { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, ...tokens });
-    const input = dollars(column(row, /^short context input$/i));
-    const output = dollars(column(row, /^short context output$/i));
+    if (isLongRow) {
+      const longInput = dollars(column(row, /^input$/i));
+      const longOutput = dollars(column(row, /^output$/i));
+      if (longInput !== null) compare(`${id}  long input`, (cost({ input: LONG }) * M) / LONG, longInput);
+      if (longOutput !== null) compare(`${id}  long output`, cost({ input: LONG, output: M }) - cost({ input: LONG }), longOutput);
+      continue;
+    }
+    const input = dollars(column(row, /^(?:short context )?input$/i));
+    const output = dollars(column(row, /^(?:short context )?output$/i));
     if (input === null || output === null) {
       blind.push(`${OFFICIAL.openai}: ${id} has no readable short-context input/output`);
       continue;
@@ -216,7 +247,7 @@ async function checkOfficial() {
     compare(`${id}  output`, cost({ output: M }), output);
     // "-" means no cached-input rate: cached tokens bill at the input rate.
     compare(`${id}  cached input`, (cost({ input: N, cacheRead: N }) * M) / N,
-      dollars(column(row, /^short context cached input$/i)) ?? input);
+      dollars(column(row, /^(?:short context )?cached input$/i)) ?? input);
     const longInput = dollars(column(row, /^long context input$/i));
     const longOutput = dollars(column(row, /^long context output$/i));
     if (longInput !== null) compare(`${id}  long input`, (cost({ input: LONG }) * M) / LONG, longInput);
@@ -237,8 +268,8 @@ async function checkOfficial() {
     if (!codex.priceFor(id)) drift.push(`official  ${id}  is offered in Codex but has no row in lib/prices.json`);
   }
 
-  // Gemini: one "## Model" section per model, its ids in `code` spans, a "### Standard"
-  // table whose paid-tier cell reads "$2.00, prompts <= 200k tokens $4.00, prompts > 200k".
+  // Gemini: one "## Model" section per model, its ids in `code` spans, and either a Markdoc
+  // `{% tab title="Standard" %}` bullet table or a legacy `### Standard` pipe table.
   const gemini = await officialPage(OFFICIAL.gemini);
   const geminiSeen = new Set();
   const keyOf = (row) => Object.keys(BUNDLED.gemini).find((key) => BUNDLED.gemini[key] === row);
@@ -246,9 +277,23 @@ async function checkOfficial() {
     const title = section.split('\n')[0];
     if (GEMINI_NOT_TEXT.test(title)) continue;
     const ids = [...section.matchAll(/\[`([a-z0-9][a-z0-9.-]*)`\]/g)].map((m) => m[1]);
-    const standard = section.split('\n### Standard')[1];
+    const tabMatch = /\{%\s*tab title="Standard"\s*%\}([\s\S]*?)\{%\s*\/tab\s*%\}/.exec(section);
+    const standard = tabMatch ? tabMatch[1] : section.split('\n### Standard')[1];
     if (!ids.length || !standard) continue;
     const cell = (label) => {
+      if (tabMatch) {
+        const tableMatch = /\{%\s*table\s*%\}([\s\S]*?)\{%\s*\/table\s*%\}/.exec(standard);
+        if (!tableMatch) return null;
+        for (const rawRow of tableMatch[1].split(/\n\s*---\s*\n/)) {
+          const items = rawRow
+            .trim()
+            .split(/(?:^|\n)\s*\*\s+/)
+            .map((item) => item.replace(/\s+/g, ' ').trim())
+            .filter(Boolean);
+          if (items.length >= 2 && items[0].startsWith(label)) return items[items.length - 1];
+        }
+        return null;
+      }
       const line = standard.split('\n').find((l) => l.startsWith(`| ${label}`));
       return line ? line.split('|').slice(1, -1).pop().trim() : null;
     };

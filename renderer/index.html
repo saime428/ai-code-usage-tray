@@ -282,6 +282,8 @@
     };
     const shortModel = (model) => model.replace(/^claude-/, '').replace(/-\d{8}$/, '');
     const stateLabel = { working: '工作中', attention: '需处理', idle: '空闲' };
+    const canOpenSession = (provider, session) =>
+      session.client === 'Desktop' || (provider === 'antigravity' && (session.client === 'App' || session.client === 'IDE'));
     // costLabel: what the big number is; note: where it comes from (see README).
     const providerInfo = {
       claude: { name: 'Claude', costLabel: '等价值', requests: '请求', note: (usage) => `Anthropic 标准 API 等价值（订阅用户不会按此金额计费）· 价格快照 ${usage.priceSnapshot || '未知'}` },
@@ -456,12 +458,16 @@
         const state = stateLabel[session.state] ? session.state : 'idle';
         const title = [session.cwd, session.client, session.message].filter(Boolean).join('\n');
         const label = session.title || session.project;
+        const canOpen = canOpenSession(selected, session);
+        const openLabel = selected === 'antigravity'
+          ? '打开 Antigravity'
+          : `在 ${isClaude ? 'Claude' : 'Codex'} Desktop 打开 ${esc(label)}`;
         const content = `<span class="dot ${state}"></span>
           <span class="name" title="${esc(title)}">${esc(label)}</span>
           <span class="client">${esc(session.client || '')}</span>
           <span class="ago">${stateLabel[state]} · ${ago} 前</span>`;
-        return session.client === 'Desktop'
-          ? `<div><button type="button" class="session session-button" data-session-index="${index}" aria-label="在 ${isClaude ? 'Claude' : 'Codex'} Desktop 打开 ${esc(label)}">${content}
+        return canOpen
+          ? `<div><button type="button" class="session session-button" data-session-index="${index}" aria-label="${openLabel}">${content}
               <svg class="open-icon" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M6 3h7v7M13 3 5 11M11 9v4H3V5h4" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
             </button><div class="session-error" id="session-error-${index}" role="alert"></div></div>`
           : `<div class="session">${content}</div>`;
@@ -485,8 +491,9 @@
           : '',
         isClaude && usage.rateLimits?.source === 'desktop' ? '≈ 重置时间由 Claude Desktop 本地采样推算，约有 5 分钟误差' : '',
       ].filter(Boolean);
+      const version = latest.appVersion ? ` · v${esc(latest.appVersion)}` : '';
       document.getElementById('note').innerHTML =
-        `${esc(info.note(usage))} · 每 30 秒刷新。` +
+        `${esc(info.note(usage))} · 每 30 秒刷新${version}。` +
         (warnings.length ? `<br><span class="warning">${esc(warnings.join('；'))}</span>` : '');
     }
 
@@ -518,7 +525,7 @@
       const index = Number(button.dataset.sessionIndex);
       const session = visibleSessions[index];
       const errorEl = document.getElementById(`session-error-${index}`);
-      if (!session || session.client !== 'Desktop') return;
+      if (!session || !canOpenSession(selected, session)) return;
       button.disabled = true;
       button.setAttribute('aria-busy', 'true');
       errorEl.textContent = '';
