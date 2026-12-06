@@ -45,6 +45,14 @@
 
 ## What's new
 
+### v1.8.1
+
+- **Quota reset cards.** Added a provider-agnostic `resetCredits` model. When Claude OAuth is connected, each available reset card is listed with its card name, scope, and individual expiration time; Codex rollout snapshots carrying `rate_limit_reset_credits` also display automatically.
+- **Quota resets shown as time remaining.** Panel and floating bar reset times now display remaining duration (such as `3h 20m`) instead of clock timestamps, so you can see at a glance how long is left.
+- **Antigravity 2.x compatibility.** Quota polling now reads ports and CSRF tokens from `~/.gemini/<root>/daemon/hub_*.json` and preserves unused buckets omitting `resetTime`. The default Antigravity client label is now `App`, and clicking Antigravity `App` / `IDE` sessions brings Antigravity to the foreground.
+- **Claude Desktop discovery & version display.** Recognizes Microsoft Store Claude Desktop sessions after migration to `%LOCALAPPDATA%\Claude-Data\*` instead of mislabeling them as `CLI`, and shows the current app version in the tray menu header and panel footer.
+- **Price table update.** Updated pricing snapshot to `2026-12-05` (added `claude-fable-5-2`, `claude-mythos-5-2`, `gpt-6.2-astra`, `gpt-6.2-sol`, `gpt-6.1-terra`, `gemini-4-*`, and updated `gpt-5.6-sol`), and fixed `check-prices` parsing for the official OpenAI and Gemini pricing pages.
+
 ### v1.8.0
 
 - **The usage report exports to CSV.** The 导出 CSV button in the report window saves the range and the tools on screen to a file you choose, one line per day, tool and model. The token columns are split into parts that add up to the report's own Token figure for every tool, and each tool's lines add up to its row in the report. `npm run -s usage -- --days 30 --csv` prints the same lines. See [Exporting to CSV](#exporting-to-csv).

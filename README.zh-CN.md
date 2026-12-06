@@ -45,6 +45,14 @@
 
 ## 最新更新
 
+### v1.8.1
+
+- **额度重置卡**：支持通用 `resetCredits` 数据模型。连接 Claude OAuth 后按卡展示每张可用重置卡的名称、适用窗口与各自到期时间；Codex 若在本地快照中出现重置卡也会自动显示。
+- **额度重置时间改为剩余倒计时**：面板和悬浮条里的重置时间改为显示剩余时长（如 `3 小时 20 分`），一眼能看出还要等多久。
+- **Antigravity 2.x 兼容**：改为从 `~/.gemini/<root>/daemon/hub_*.json` 读取端口与 CSRF 令牌并兼容未消耗桶省略 `resetTime`，恢复额度读取；默认客户端标签改为 `App`，点击 `App` / `IDE` 会话可唤起 Antigravity 窗口。
+- **Claude Desktop 会话识别与版本号展示**：兼容微软商店版 Claude Desktop 迁移到 `%LOCALAPPDATA%\Claude-Data\*` 的数据目录，不再误标为 `CLI`；托盘菜单顶部和面板底部显示当前版本号。
+- **价格表更新**：更新至 `2026-12-05`（新增 `claude-fable-5-2`、`claude-mythos-5-2`、`gpt-6.2-astra`、`gpt-6.2-sol`、`gpt-6.1-terra`、`gemini-4-*`，同步 `gpt-5.6-sol` 定价），并修复 `check-prices` 对 OpenAI 与 Gemini 官方价格页的解析。
+
 ### v1.8.0
 
 - **用量报表可以导出 CSV**。报表窗口里的「导出 CSV」按钮，把当前显示的范围和勾选的工具存成一个文件，位置由你选，每天 × 工具 × 模型一行。Token 各列是不重叠的几部分，每家相加都等于报表里的 Token 数；每个工具各行相加等于报表里该工具那一行。`npm run -s usage -- --days 30 --csv` 打印同样的内容。见[导出 CSV](#导出-csv)。
