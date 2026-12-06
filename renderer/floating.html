@@ -167,6 +167,9 @@
     .bar i.warn { background: var(--warn); }
     .bar i.danger { background: var(--danger); }
     .reset, .provider-status { color: var(--muted); font-size: 10px; }
+    .reset-card-item { display: flex; justify-content: space-between; align-items: baseline; gap: 6px; margin-top: 3px; font-size: 10px; font-variant-numeric: tabular-nums; }
+    .reset-card-name { color: #d4d2cf; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .reset-card-exp { color: var(--muted); flex-shrink: 0; }
     .provider-status { display: flex; align-items: center; gap: 4px; margin-top: 8px; }
     .provider-status.bad { color: var(--warn); }
     .provider-status::before { content: ''; width: 5px; height: 5px; border-radius: 50%; background: var(--ok); }
@@ -239,6 +242,7 @@
     let expandTimer = null;
     let collapseTimer = null;
     let sentSize = '';
+    const esc = (value) => String(value).replace(/[&<>"']/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]);
 
     const logo = (provider) => {
       const info = providerInfo[provider];
@@ -278,6 +282,41 @@
       const text = credits.unlimited ? '不限' : credits.balance ? `余额 ${Math.round(credits.balance).toLocaleString('en-US')}` : '可用';
       return `<div class="quota"><div class="quota-head"><strong>点数</strong><span>${text}</span></div></div>`;
     };
+    const resetCreditsFor = (provider, usage) => {
+      if (provider === 'codex' && ['api', 'apikey'].includes(usage.authMode)) return null;
+      const rc = usage.rateLimits && usage.rateLimits.resetCredits;
+      return rc && rc.availableCount > 0 ? rc : null;
+    };
+    const grantLabel = (grant) =>
+      grant.label || (grant.clears && grant.clears.length ? `${grant.clears.join('/')} 重置` : '重置卡');
+    const hasNamedGrants = (rc) =>
+      Boolean(rc && Array.isArray(rc.grants) && rc.grants.some((g) => g.label || (g.clears && g.clears.length)));
+    const grantTooltip = (grant) => {
+      const parts = [grantLabel(grant), `剩余 ${grant.resetsLeft} 次`];
+      if (grant.clears && grant.clears.length) parts.push(`可重置 ${grant.clears.join('/')}`);
+      if (grant.endsAt) parts.push(resetAtText(grant.endsAt, '到期'));
+      return parts.join(' · ');
+    };
+    const resetCreditsTooltip = (rc) => {
+      if (!rc) return '';
+      if (Array.isArray(rc.grants) && rc.grants.length) return rc.grants.map(grantTooltip).join('\n');
+      return rc.nextExpiresAt ? resetAtText(rc.nextExpiresAt, '到期') : '';
+    };
+    const resetCreditsRow = (provider, usage) => {
+      const rc = resetCreditsFor(provider, usage);
+      if (!rc) return '';
+      if (hasNamedGrants(rc)) {
+        return `<div class="quota">
+          <div class="quota-head"><strong>重置卡</strong><span>${rc.availableCount} 张可用</span></div>
+          ${rc.grants.map((grant) => `<div class="reset-card-item" title="${esc(grantTooltip(grant))}">
+            <span class="reset-card-name">${esc(grantLabel(grant))}${grant.resetsLeft > 1 ? ` ×${grant.resetsLeft}` : ''}</span>
+            ${grant.endsAt ? `<span class="reset-card-exp">${expiryText(grant.endsAt)}</span>` : ''}
+          </div>`).join('')}
+        </div>`;
+      }
+      const expiry = rc.nextExpiresAt ? expiryText(rc.nextExpiresAt) : '';
+      return `<div class="quota" title="${esc(resetCreditsTooltip(rc))}"><div class="quota-head"><strong>重置卡</strong><span>剩余 ${rc.availableCount} 次</span></div>${expiry ? `<div class="reset">${expiry}</div>` : ''}</div>`;
+    };
     const isStale = (usage) =>
       usage.dataStatus?.state !== 'ok' || Boolean(usage.rateLimits && usage.rateLimits.stale);
     const tokenValue = (value) => Number.isFinite(value) ? Math.max(0, value) : 0;
@@ -303,8 +342,8 @@
       if (!windowsFor(provider, usage).length) {
         // 窗口都过了重置时间,Codex 最后写下的点数余额还在:卡片上有这一行,状态就得说清它是哪时候的数,
         // 不能在旁边写「额度数据尚不可用」
-        if (creditsFor(provider, usage)) {
-          return `没有有效的额度窗口 · 点数更新于 ${new Date(usage.rateLimits.updatedAt).toLocaleString('zh-CN', {
+        if (creditsFor(provider, usage) || resetCreditsFor(provider, usage)) {
+          return `没有有效的额度窗口 · 更新于 ${new Date(usage.rateLimits.updatedAt).toLocaleString('zh-CN', {
             month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit',
           })}`;
         }
@@ -329,15 +368,28 @@
         : `${Math.round(minutes / 1440)} 天前更新`;
     };
     // 还剩多久重置(随 30 秒刷新走);具体时刻放在悬停提示里。同一段在 index.html
-    const untilReset = (resetsAt) => {
+    const untilReset = (resetsAt, verb = '重置') => {
       const minutes = Math.ceil((resetsAt * 1000 - Date.now()) / 60000);
-      if (minutes <= 0) return '已到重置时间';
+      if (minutes <= 0) return verb === '到期' ? '已到期' : '已到重置时间';
       const d = Math.floor(minutes / 1440), h = Math.floor((minutes % 1440) / 60), m = minutes % 60;
-      return `${d ? `${d} 天${h ? ` ${h} 小时` : ''}` : h ? `${h} 小时${m ? ` ${m} 分` : ''}` : `${m} 分钟`}后重置`;
+      return `${d ? `${d} 天${h ? ` ${h} 小时` : ''}` : h ? `${h} 小时${m ? ` ${m} 分` : ''}` : `${m} 分钟`}后${verb}`;
     };
     const resetText = (value) => value.resetsAt ? `${value.resetEstimated ? '≈ ' : ''}${untilReset(value.resetsAt)}` : '';
-    const resetAtText = (resetsAt) =>
-      `${new Date(resetsAt * 1000).toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })} 重置`;
+    const resetAtText = (resetsAt, verb = '重置') => {
+      const date = new Date(resetsAt * 1000);
+      const opts = { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' };
+      if (date.getFullYear() !== new Date().getFullYear()) opts.year = 'numeric';
+      return `${date.toLocaleString('zh-CN', opts)} ${verb}`;
+    };
+    const expiryText = (endsAt) => {
+      const minutes = Math.ceil((endsAt * 1000 - Date.now()) / 60000);
+      if (minutes <= 0) return '已到期';
+      if (minutes <= 30 * 1440) return untilReset(endsAt, '到期');
+      const date = new Date(endsAt * 1000);
+      const opts = { month: 'numeric', day: 'numeric' };
+      if (date.getFullYear() !== new Date().getFullYear()) opts.year = 'numeric';
+      return `${date.toLocaleDateString('zh-CN', opts)} 到期`;
+    };
     const costText = (provider, usage) => {
       if (provider === 'claude' && usage.costCoverage === 'unavailable') return '—';
       // 和面板一致:有没定价的型号(比如 Antigravity 的 gemini-pro-default)就标 +
@@ -385,7 +437,8 @@
               ? `<div class="token-fallback"><div class="token-total"><small>${rangeLabel(usage)} Token</small>${formatTokens(tokens.total)}</div><div class="token-breakdown">输入 ${formatTokens(tokens.input)} · 输出 ${formatTokens(tokens.output)}</div></div>`
               : '<div class="empty-quota">额度 —</div>'}
             ${creditsRow(provider, usage)}
-            <div class="provider-status ${stale || (!info.noQuota && !info.quotaHint && !windows.length && tokens.total === 0 && !creditsFor(provider, usage)) ? 'bad' : ''}" title="${usage.rateLimits?.source === 'desktop' ? 'Claude Desktop 每约 5 分钟采样；≈ 为本地推算时间' : ''}">${statusText(usage, provider)}${usage.rateLimits?.source === 'desktop' ? ' · 重置时间为本地推算' : ''}</div>
+            ${resetCreditsRow(provider, usage)}
+            <div class="provider-status ${stale || (!info.noQuota && !info.quotaHint && !windows.length && tokens.total === 0 && !creditsFor(provider, usage) && !resetCreditsFor(provider, usage)) ? 'bad' : ''}" title="${usage.rateLimits?.source === 'desktop' ? 'Claude Desktop 每约 5 分钟采样；≈ 为本地推算时间' : ''}">${statusText(usage, provider)}${usage.rateLimits?.source === 'desktop' ? ' · 重置时间为本地推算' : ''}</div>
           </section>`;
         })
         .join('');
