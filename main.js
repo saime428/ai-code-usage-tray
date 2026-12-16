@@ -12,6 +12,7 @@ const {
   screen,
   shell,
   safeStorage,
+  session,
   net,
 } = require('electron');
 const fs = require('fs');
@@ -25,9 +26,12 @@ const { DEFAULT_GROK_ROOT } = require('./lib/grok-usage');
 const { DEFAULT_ANTIGRAVITY_HOME } = require('./lib/antigravity-usage');
 const { defaultDbPath: openCodeDbPath } = require('./lib/opencode-usage');
 const { PROVIDERS, PROVIDER_IDS } = require('./lib/report');
-const { savedPick, shownProviders, toggledPick } = require('./lib/floating-providers');
+const { FLOATING_IDS, savedPick, shownProviders, toggledPick } = require('./lib/floating-providers');
 const { trayCells, trayBitmap, trayToolTip } = require('./lib/tray-icon');
 const { createAntigravityQuota } = require('./lib/antigravity-quota');
+const { fetchMuseQuota } = require('./lib/muse-quota');
+const { museHistory, recordMuseQuota } = require('./lib/muse-history');
+const { quotaWindows } = require('./lib/quota-estimates');
 const { dayKey, normalizeRangeDays, rangeBounds } = require('./lib/range');
 const { detectIdentities } = require('./lib/account-identity');
 const {
@@ -138,6 +142,8 @@ let usageSnapshot = null;
 // vanishing; one deleted while running stays until restart.
 const detectedProviders = new Set();
 const antigravityQuota = createAntigravityQuota();
+let museSession, museWindow, museQuota, museRequest;
+let museNextCheck = 0;
 const floatingSizes = {};
 let refreshPromise = null;
 let attentionSessions = new Set();
@@ -291,6 +297,8 @@ function loadSettings() {
       : 'brand';
     settings.floatingProviders = savedPick(saved.floatingProviders);
     settings.autoUpdatePrices = saved.autoUpdatePrices !== false;
+    if (typeof saved.museProfile === 'string' && path.isAbsolute(saved.museProfile)
+        && saved.museProfile.endsWith(path.join('AI-Code-Usage-Tray', 'Muse'))) settings.museProfile = saved.museProfile;
     const legacyRangeDays = normalizeRangeDays(saved.rangeDays);
     settings.claudeRangeDays = normalizeRangeDays(saved.claudeRangeDays, legacyRangeDays);
     settings.codexRangeDays = normalizeRangeDays(saved.codexRangeDays, legacyRangeDays);
@@ -410,15 +418,15 @@ function collectReport(days) {
   const id = ++usageWorkerRequestId;
   return new Promise((resolve, reject) => {
     usageWorkerRequests.set(id, { resolve, reject });
-    ensureUsageWorker().postMessage({ id, kind: 'report', days, now: Date.now(), prices });
+    ensureUsageWorker().postMessage({ id, kind: 'report', days, now: Date.now(), prices, windows: quotaWindows(usageSnapshot) });
   });
 }
 
-function collectExport(days, providers) {
+function collectExport(days, providers, museDays) {
   const id = ++usageWorkerRequestId;
   return new Promise((resolve, reject) => {
     usageWorkerRequests.set(id, { resolve, reject });
-    ensureUsageWorker().postMessage({ id, kind: 'export', days, providers, now: Date.now(), prices });
+    ensureUsageWorker().postMessage({ id, kind: 'export', days, providers, now: Date.now(), prices, museDays });
   });
 }
 
@@ -671,11 +679,12 @@ function updatePrices() {
         if (!settings.autoUpdatePrices) return; // 下载途中被关掉了
         const next = acceptPrices(text, prices);
         pricesCheckedAt = Date.now();
-        if (!next) return; // 比手上的旧:镜像落后于 main
+        if (!next) continue;
         const changed = JSON.stringify(next) !== JSON.stringify(prices);
         prices = next;
         writePricesCache(text);
         if (changed) {
+          updateTrayMenu();
           if (refreshPromise) await refreshPromise.catch(() => {});
           refreshUsage();
         }
@@ -865,6 +874,7 @@ async function collectAllUsage() {
   snapshot.claude.appRunning = appRunning;
   snapshot.claude.desktopConversation = desktopConversation;
   snapshot.claude.auth = claudeAuthStatus();
+  snapshot.muse = museQuota || (settings.museProfile ? { error: '正在同步…' } : null);
   return snapshot;
 }
 
@@ -1156,7 +1166,69 @@ function openReportWindow() {
   if (panelWin && panelWin.isVisible()) panelWin.hide();
 }
 
+function publishMuseQuota() {
+  if (quitting) return;
+  if (museQuota && !museQuota.error) detectedProviders.add('muse');
+  else detectedProviders.delete('muse');
+  updateTrayMenu();
+  sendFloatingState();
+  if (!usageSnapshot) return;
+  usageSnapshot.muse = museQuota;
+  updateTrayIcon();
+  for (const win of [panelWin, floatingWin, reportWin]) {
+    if (win && !win.isDestroyed()) win.webContents.send('usage-updated', usageSnapshot);
+  }
+}
+
+function checkMuseQuota(force = false) {
+  if (!settings.museProfile || museRequest || (!force && Date.now() < museNextCheck)) return museRequest;
+  museNextCheck = Date.now() + 5 * 60_000;
+  museRequest = Promise.resolve().then(() => {
+    museSession ??= session.fromPath(settings.museProfile);
+    return fetchMuseQuota(museSession);
+  }).then((result) => {
+    museQuota = { ...result, updatedAt: Date.now() };
+    if (!result.error) {
+      try { recordMuseQuota(settings.museProfile, museQuota); }
+      catch { museQuota.historyError = '无法保存额度历史'; }
+    }
+  }).catch(() => {
+    museQuota = museQuota && !museQuota.error ? { ...museQuota, stale: true } : { error: '同步失败，稍后自动重试' };
+  }).finally(() => {
+    museRequest = null;
+    publishMuseQuota();
+  });
+  return museRequest;
+}
+
+async function openMuseLogin() {
+  if (museWindow) return museWindow.show();
+  if (!settings.museProfile) {
+    const pick = await dialog.showOpenDialog({ title: '选择 Muse 登录资料的存放目录', properties: ['openDirectory'] });
+    if (pick.canceled) return;
+    settings.museProfile = path.join(pick.filePaths[0], 'AI-Code-Usage-Tray', 'Muse');
+    saveSettings();
+  }
+  try {
+    museSession ??= session.fromPath(settings.museProfile);
+    museSession.setPermissionRequestHandler((_contents, _permission, respond) => respond(false));
+    museWindow = new BrowserWindow({
+      width: 1040, height: 780, autoHideMenuBar: true,
+      webPreferences: { session: museSession, sandbox: true, nodeIntegration: false, contextIsolation: true },
+    });
+    museWindow.on('closed', () => {
+      museWindow = null;
+      if (!quitting) checkMuseQuota(true);
+    });
+    await museWindow.loadURL('https://muse.ai/');
+  } catch {
+    if (museWindow) museWindow.close();
+    dialog.showErrorBox('Muse', '无法打开登录页，请检查网络和登录资料目录。');
+  }
+}
+
 function refreshUsage() {
+  checkMuseQuota();
   if (refreshPromise) return refreshPromise;
   refreshPromise = Promise.resolve()
     .then(collectAllUsage)
@@ -1387,7 +1459,7 @@ function quickMenuTemplate(includePaths) {
     { type: 'separator' },
     { label: '打开完整面板', click: () => togglePanel(includePaths ? 'tray' : settings.floatingPosition) },
     { label: '打开用量报表', click: openReportWindow },
-    { label: '刷新', click: refreshUsage },
+    { label: '刷新', click: () => { checkMuseQuota(true); refreshUsage(); updatePrices(); } },
     {
       label: '开机自启',
       type: 'checkbox',
@@ -1399,7 +1471,7 @@ function quickMenuTemplate(includePaths) {
       },
     },
     {
-      label: '自动更新价格表',
+      label: `自动更新价格表（${prices.snapshot}）`,
       type: 'checkbox',
       checked: settings.autoUpdatePrices,
       click: (item) => setAutoUpdatePrices(item.checked),
@@ -1427,8 +1499,9 @@ function quickMenuTemplate(includePaths) {
           click: () => setFloatingProviders(null),
         },
         { type: 'separator' },
-        ...PROVIDER_IDS.map((id) => ({
-          label: PROVIDERS[id].name + (detectedProviders.has(id) ? '' : '（未检测到）'),
+        ...FLOATING_IDS.map((id) => ({
+          label: (id === 'muse' ? 'Muse' : PROVIDERS[id].name) + (detectedProviders.has(id) ? '' : '（未检测到）'),
+          enabled: id !== 'muse' || Boolean(settings.museProfile),
           type: 'checkbox',
           checked: floatingProviders().includes(id),
           click: (item) => toggleFloatingProvider(id, item.checked),
@@ -1559,6 +1632,20 @@ app.on('second-instance', () => {
 });
 
 ipcMain.handle('usage', () => usageSnapshot || refreshUsage());
+ipcMain.handle('muse-account', async (event, action) => {
+  if (!panelWin || event.sender !== panelWin.webContents) throw new Error('无效的 Muse 请求');
+  if (action === 'connect') return openMuseLogin();
+  if (action === 'refresh') return checkMuseQuota(true);
+  if (action !== 'disconnect' || !museSession || museWindow) throw new Error('请先关闭 Muse 登录窗口');
+  await museRequest;
+  await museSession.clearStorageData({ storages: ['cookies', 'localstorage', 'indexdb', 'serviceworkers'] });
+  delete settings.museProfile;
+  museSession = null;
+  museQuota = null;
+  settings.floatingProviders = savedPick(settings.floatingProviders?.filter((id) => id !== 'muse'));
+  saveSettings();
+  publishMuseQuota();
+});
 ipcMain.handle('usage-range', (event, provider, rangeDays) => {
   if (!panelWin || event.sender !== panelWin.webContents) throw new Error('无效的统计范围请求');
   return setUsageRange(provider, rangeDays);
@@ -1569,23 +1656,28 @@ ipcMain.handle('account-ledger-clear', async (event) => {
   clearAccountLedger();
   return refreshUsage();
 });
-ipcMain.handle('report', (event, days) => {
+ipcMain.handle('report', async (event, days) => {
   if (!reportWin || event.sender !== reportWin.webContents) throw new Error('无效的报表请求');
   const rangeDays = normalizeRangeDays(days, null);
   if (!rangeDays) throw new RangeError('报表天数必须是 1 到 90 的整数');
-  return collectReport(rangeDays);
+  const profile = settings.museProfile;
+  const [report, history] = await Promise.all([collectReport(rangeDays), profile && museHistory(profile, rangeDays)]);
+  if (history && profile === settings.museProfile) report.muse = { ...museQuota, history };
+  return report;
 });
 // The report's range and the tools it is showing, as a CSV the user picks a place for.
 ipcMain.handle('report-export', async (event, days, providers) => {
   if (!reportWin || event.sender !== reportWin.webContents) throw new Error('无效的导出请求');
   const rangeDays = normalizeRangeDays(days, null);
   if (!rangeDays) throw new RangeError('报表天数必须是 1 到 90 的整数');
-  const ids = PROVIDER_IDS.filter((id) => Array.isArray(providers) && providers.includes(id));
+  const ids = FLOATING_IDS.filter((id) => Array.isArray(providers) && providers.includes(id));
   if (!ids.length) throw new RangeError('没有可导出的工具');
   // The window that asked, not whatever `reportWin` is once the worker answers: closed and
   // reopened in between, the dialog for the old request used to open on the new window.
   const win = reportWin;
-  const { startDay, endDay, lines, csv } = await collectExport(rangeDays, ids);
+  const museDays = ids.includes('muse') && settings.museProfile
+    ? (await museHistory(settings.museProfile, rangeDays)).days : [];
+  const { startDay, endDay, lines, csv } = await collectExport(rangeDays, ids, museDays);
   if (win.isDestroyed()) return { saved: false };
   if (!lines) return { saved: false, empty: true };
   const { canceled, filePath } = await dialog.showSaveDialog(win, {

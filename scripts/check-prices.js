@@ -278,9 +278,17 @@ async function checkOfficial() {
     if (GEMINI_NOT_TEXT.test(title)) continue;
     const ids = [...section.matchAll(/\[`([a-z0-9][a-z0-9.-]*)`\]/g)].map((m) => m[1]);
     const tabMatch = /\{%\s*tab title="Standard"\s*%\}([\s\S]*?)\{%\s*\/tab\s*%\}/.exec(section);
-    const standard = tabMatch ? tabMatch[1] : section.split('\n### Standard')[1];
+    const standard = tabMatch ? tabMatch[1] : section.split(/\n(?:### )?Standard\s*\n/)[1];
     if (!ids.length || !standard) continue;
     const cell = (label) => {
+      if (standard.includes('<table>')) {
+        for (const row of standard.split('</table>')[0].split('</tr>')) {
+          const cells = [...row.matchAll(/<t[hd]\b[^>]*>([\s\S]*?)<\/t[hd]>/g)]
+            .map((match) => match[1].replace(/<[^>]+>/g, ' ').replace(/&gt;/g, '>').trim());
+          if (cells[0]?.startsWith(label)) return cells.at(-1);
+        }
+        return null;
+      }
       if (tabMatch) {
         const tableMatch = /\{%\s*table\s*%\}([\s\S]*?)\{%\s*\/table\s*%\}/.exec(standard);
         if (!tableMatch) return null;

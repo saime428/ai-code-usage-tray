@@ -29,6 +29,7 @@
       --grok: #3987e5;
       --antigravity: #d55181;
       --opencode: #9085e9;
+      --muse: #66baff;
     }
     * { box-sizing: border-box; }
     html { background: var(--bg); }
@@ -114,6 +115,15 @@
     /* One day: the trend chart is already by hour, so the hour-of-day card would repeat it. */
     .grid-2.single { grid-template-columns: 1fr; }
     .card[hidden] { display: none; }
+    #content [hidden] { display: none; }
+    .cycles { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 12px; }
+    .cycle { padding: 12px; border: 1px solid var(--border); border-radius: 7px; }
+    .cycle strong { font-size: 14px; }
+    .meter { margin: 10px 0; height: 6px; border-radius: 4px; background: var(--grid); overflow: hidden; }
+    .meter i { display: block; height: 100%; background: var(--key); }
+    .cycle-line { display: flex; justify-content: space-between; gap: 8px; margin-top: 4px; }
+    #muse-quota summary { cursor: pointer; }
+    #muse-quota .table-scroll { max-height: 280px; }
     table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
     th, td { padding: 6px 8px; border-bottom: 1px solid var(--border); text-align: right; white-space: nowrap; }
     th { color: var(--muted); font-size: 12px; font-weight: 500; }
@@ -157,6 +167,7 @@
         <span class="group-label">图表</span>
         <button type="button" class="seg" data-metric="costUSD">金额</button>
         <button type="button" class="seg" data-metric="total">Token</button>
+        <button type="button" class="seg" data-metric="quota">订阅额度</button>
       </div>
       <div class="group" role="group" aria-label="工具" id="tool-filter"></div>
       <span class="status" id="status" role="status" aria-live="polite"></span>
@@ -166,6 +177,9 @@
 
     <div id="content">
       <section class="tiles" id="tiles" aria-label="关键指标"></section>
+      <div id="quota-cycles" hidden></div>
+      <details class="card" id="muse-quota" hidden><summary></summary><div id="muse-days"></div></details>
+      <div id="usage-charts">
 
       <section class="card" aria-labelledby="trend-title">
         <div class="card-head">
@@ -206,6 +220,7 @@
       </section>
 
       <section class="notes" id="notes"></section>
+      </div>
     </div>
   </main>
 
@@ -218,6 +233,7 @@
       { id: 'grok', name: 'Grok', basis: '官方结算' },
       { id: 'antigravity', name: 'Antigravity', basis: 'API 等价值' },
       { id: 'opencode', name: 'OpenCode', basis: 'OpenCode 记录' },
+      { id: 'muse', name: 'Muse', basis: '主聊天缓存' },
     ];
     const NAME = Object.fromEntries(PROVIDERS.map((p) => [p.id, p.name]));
     const color = (id) => `var(--${id})`;
@@ -245,7 +261,7 @@
     try {
       const saved = JSON.parse(localStorage.getItem('report-view') || '{}');
       if ([1, 7, 30, 90].includes(saved.days)) state.days = saved.days;
-      if (['costUSD', 'total'].includes(saved.metric)) state.metric = saved.metric;
+      if (['costUSD', 'total', 'quota'].includes(saved.metric)) state.metric = saved.metric;
     } catch {
       // Storage off (private profile): defaults are fine.
     }
@@ -261,6 +277,7 @@
     }
     // A tool shows up when it is installed here or has anything in range.
     function isPresent(id) {
+      if (id === 'muse') return Boolean(state.report.muse);
       const report = state.report;
       const summary = report.providers[id];
       return Boolean((report.status && report.status[id] && report.status[id].detected) || (summary && (summary.total > 0 || summary.previousTotal > 0)));
@@ -427,7 +444,7 @@
     function renderTools(list) {
       const report = state.report;
       const totalCost = sum(list.map((p) => report.providers[p.id]), 'costUSD');
-      const rows = list
+      let rows = list
         .map((p) => ({ p, s: report.providers[p.id] }))
         .sort((a, b) => b.s.costUSD - a.s.costUSD || b.s.total - a.s.total)
         .map(({ p, s }) => `<tr>
@@ -435,6 +452,9 @@
           <td>${money(s.costUSD)}${s.unknownModels.length ? '<span class="unpriced" title="有模型没有价格">+</span>' : ''}<span class="share" style="--key:${color(p.id)}"><i style="width:${totalCost > 0 ? (s.costUSD / totalCost * 100).toFixed(1) : 0}%"></i></span></td>
           <td>${tokens(s.total)}</td><td>${percent(s.cacheRead, s.prompt)}</td><td>${count(s.requests)}</td><td>${count(s.sessions)}</td>
         </tr>`).join('');
+      if (report.muse && !state.hidden.has('muse')) {
+        rows += `<tr><td>${toolCell('muse')} <span class="tag">见缓存明细</span></td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td></tr>`;
+      }
       document.getElementById('tools-table').innerHTML = rows
         ? `<table><thead><tr><th scope="col">工具</th><th scope="col">金额</th><th scope="col">Token</th><th scope="col">缓存命中</th><th scope="col">请求</th><th scope="col">会话</th></tr></thead><tbody>${rows}</tbody></table>`
         : '<div class="empty">没有选中的工具</div>';
@@ -517,9 +537,53 @@
       document.querySelectorAll('[data-metric]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.metric === state.metric)));
       const report = state.report;
       const present = report ? PROVIDERS.filter((p) => isPresent(p.id)) : [];
-      document.getElementById('tool-filter').innerHTML = present.length > 1
+      document.getElementById('tool-filter').innerHTML = present.length
         ? '<span class="group-label">工具</span>' + present.map((p) => `<button type="button" class="chip" data-provider="${p.id}" aria-pressed="${!state.hidden.has(p.id)}" style="--key:${color(p.id)}"><i></i>${esc(p.name)}</button>`).join('')
         : '';
+    }
+
+    function renderCycles(report) {
+      const windows = (report.quota || []).filter((w) => !state.hidden.has(w.id));
+      const groups = new Map();
+      for (const w of windows) {
+        const key = [NAME[w.id], w.group].filter(Boolean).join(' · ');
+        if (!groups.has(key)) groups.set(key, []);
+        groups.get(key).push(w);
+      }
+      const amount = (n, usd) => n == null ? '—' : tokens(n) + ' Token · ' + (usd == null ? '金额未知' : money(usd));
+      const cards = [...groups].map(([title, rows]) => {
+        const cycles = rows.sort((a, b) => b.windowMinutes - a.windowMinutes).map((w) => {
+          const left = 100 - w.usedPercentage;
+          const label = w.windowMinutes === 10080 ? '周限额' : (w.windowMinutes / 60) + ' 小时限额';
+          return `<div class="cycle" style="--key:${color(w.id)}">
+            <div class="cycle-line"><strong>${label}</strong><strong>剩余 ${left.toFixed(1)}%</strong></div>
+            <div class="meter"><i style="width:${left}%"></i></div>
+            <div class="cycle-line"><span>估算总量</span><b>${amount(w.total, w.usd)}</b></div>
+            <div class="cycle-line"><span>估算剩余</span><span>${amount(w.remaining, w.remainingUsd)}</span></div>
+            <div class="cycle-line hint"><span>${w.stale ? '额度已过期' : '本机 ' + count(w.requests) + ' 次 · ' + tokens(w.tokens) + ' Token'}</span>
+            <span>${w.resetsAt ? when(w.resetsAt * 1000) + ' 重置' : '重置时间未知'}</span></div>
+          </div>`;
+        }).join('');
+        return `<section class="card"><div class="card-head"><h2>${esc(title)}</h2><span class="hint">${when(rows[0].updatedAt)} 更新</span></div><div class="cycles">${cycles}</div></section>`;
+      });
+      document.getElementById('quota-cycles').innerHTML = cards.join('') +
+        `<p class="notes">${cards.length ? '按当前周期本机用量 ÷ 已用比例反算，美元为参考等价值。至少消耗 1% 且有 3 次记录才估算。Codex 和 Grok 按整点汇总。跨设备、切换账号或模型组合变化会影响估算。' : '所选工具没有可反算的有效额度窗口。'} 上方日期范围只影响历史明细。</p>`;
+    }
+
+    function renderMuse(report, onlyMuse) {
+      const muse = report.muse;
+      const card = document.getElementById('muse-quota');
+      card.hidden = !muse || state.hidden.has('muse');
+      if (card.hidden) return;
+      const days = muse.history.days;
+      const pct = (n) => Number.isFinite(n) ? n + '%' : '—';
+      card.querySelector('summary').textContent = ['Muse', muse.error || '周额度已用 ' + pct(muse.usedPercentage),
+        muse.resetsAt && when(muse.resetsAt * 1000) + ' 重置', muse.extra?.label,
+        muse.stale && '数据已过期', '主聊天缓存 ' + days.reduce((n, d) => n + (d.user || 0) + (d.assistant || 0), 0) + ' 条（不完整）'].filter(Boolean).join(' · ');
+      if (onlyMuse || state.metric === 'quota') card.open = true;
+      document.getElementById('muse-days').innerHTML = `<p class="hint">本机主聊天仅含部分消息，账号可能与网页不同。额度为各日最后记录，无法据此推算模型、Token 或费用。— 表示无记录。 ${esc([...muse.history.errors, muse.historyError].filter(Boolean).join(' · '))}</p>
+        <div class="table-scroll"><table><thead><tr><th>日期</th><th>用户消息</th><th>助手消息</th><th>最后消息</th><th>周额度已用</th><th>额外已用</th></tr></thead>
+        <tbody>${days.slice().reverse().map((d) => `<tr><td>${esc(d.date)}</td><td>${d.user ?? '—'}</td><td>${d.assistant ?? '—'}</td><td>${d.lastAt ? when(d.lastAt) : '—'}</td><td>${pct(d.used)}</td><td>${pct(d.extra)}</td></tr>`).join('')}</tbody></table></div>`;
     }
 
     function render() {
@@ -528,6 +592,14 @@
       if (!report) return;
       document.getElementById('range-text').textContent = report.range.date;
       const list = shown();
+      const quota = state.metric === 'quota';
+      const onlyMuse = !list.length && report.muse && !state.hidden.has('muse');
+      document.getElementById('quota-cycles').hidden = !quota;
+      document.getElementById('usage-charts').hidden = quota || onlyMuse;
+      document.getElementById('tiles').hidden = quota || onlyMuse;
+      renderMuse(report, onlyMuse);
+      if (quota) return renderCycles(report);
+      if (onlyMuse) return;
       renderTiles(list);
       renderTrend(list);
       renderTools(list);
@@ -580,7 +652,7 @@
     let exportLabelTimer;
     async function exportCsv(button) {
       const failure = document.getElementById('export-error');
-      const list = shown();
+      const list = PROVIDERS.filter((p) => state.report && isPresent(p.id) && !state.hidden.has(p.id));
       clearTimeout(exportLabelTimer); // the last answer's reset must not land on this one
       failure.textContent = '';
       // Nothing loaded yet, or every tool switched off: say which, rather than do nothing.

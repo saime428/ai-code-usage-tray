@@ -84,6 +84,8 @@
     [data-provider='grok'] { --ring: #8fb7ff; }
     [data-provider='antigravity'] { --ring: #d55181; }
     [data-provider='opencode'] { --ring: #9085e9; }
+    [data-provider='muse'] { --ring: #65afff; }
+    .muse-mark { display: grid; place-items: center; color: #85baff; font-weight: 800; }
     .busy.attention { --ring: var(--warn); }
     .busy::before {
       content: '';
@@ -226,6 +228,7 @@
     // cacheSeparate: input 不含缓存的几家(口径见 lib/report.js 的 PROVIDERS),总量要把缓存加回来。
     // noQuota: 根本没有额度窗口的几家,没额度不算异常。quotaHint: 额度要满足条件才读得到的,读不到时说明原因。
     const providerInfo = {
+      muse: { name: 'Muse' },
       claude: { name: 'Claude', logo: 'claude', logoClass: 'claude', costLabel: '等价值', cacheSeparate: true },
       codex: { name: 'Codex', logo: 'openai', logoClass: 'openai', costLabel: '等价值' },
       grok: { name: 'Grok', logo: 'grok', logoClass: 'grok', costLabel: '金额' },
@@ -245,12 +248,14 @@
     const esc = (value) => String(value).replace(/[&<>"']/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]);
 
     const logo = (provider) => {
+      if (provider === 'muse') return '<span class="brand muse-mark" aria-hidden="true">M</span>';
       const info = providerInfo[provider];
       return info.image
         ? `<img class="brand" src="${info.image}" alt="" aria-hidden="true">`
         : `<svg class="brand ${info.logoClass}" aria-hidden="true"><use href="provider-logos.svg#${info.logo}"></use></svg>`;
     };
     const windowsFor = (provider, usage) => {
+      if (provider === 'muse') return usage.error ? [] : [['7d', usage]];
       if (provider === 'codex' && ['api', 'apikey'].includes(usage.authMode)) return [];
       if (provider === 'claude') {
         return [
@@ -317,8 +322,9 @@
       const expiry = rc.nextExpiresAt ? expiryText(rc.nextExpiresAt) : '';
       return `<div class="quota" title="${esc(resetCreditsTooltip(rc))}"><div class="quota-head"><strong>重置卡</strong><span>剩余 ${rc.availableCount} 次</span></div>${expiry ? `<div class="reset">${expiry}</div>` : ''}</div>`;
     };
-    const isStale = (usage) =>
-      usage.dataStatus?.state !== 'ok' || Boolean(usage.rateLimits && usage.rateLimits.stale);
+    const isStale = (usage) => usage === latest.muse
+      ? Boolean(usage.error || usage.stale)
+      : usage.dataStatus?.state !== 'ok' || Boolean(usage.rateLimits && usage.rateLimits.stale);
     const tokenValue = (value) => Number.isFinite(value) ? Math.max(0, value) : 0;
     const formatTokens = (value) => {
       const n = tokenValue(value);
@@ -334,6 +340,7 @@
     };
     const rangeLabel = (usage) => usage.rangeDays === 1 ? '今日' : `${usage.rangeDays || 1}天`;
     const statusText = (usage, provider) => {
+      if (provider === 'muse') return esc(usage.error || (usage.stale ? '数据已过期' : usage.extra?.label || 'Muse 周额度'));
       if (usage.dataStatus?.state !== 'ok') return usage.dataStatus.message || '本地数据读取失败';
       if (usage.rateLimits?.stale) return '额度数据已超过 15 分钟未更新';
       if (providerInfo[provider].noQuota) {
@@ -425,7 +432,7 @@
           const stale = isStale(usage);
           return `<section class="provider ${stale ? 'stale' : ''}" data-provider="${provider}">
             <div class="provider-head">${logo(provider)}<span class="provider-name">${info.name}</span>
-              <span class="cost"><small>${rangeLabel(usage)}${info.costLabel}</small> ${costText(provider, usage)}</span></div>
+              ${provider === 'muse' ? '' : `<span class="cost"><small>${rangeLabel(usage)}${info.costLabel}</small> ${costText(provider, usage)}</span>`}</div>
             ${windows.length ? windows.map(([label, value]) => {
               const pct = Math.round(value.usedPercentage);
               const level = pct >= 95 ? 'danger' : pct >= 80 ? 'warn' : '';

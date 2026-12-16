@@ -39,8 +39,10 @@
       font-size: 13px;
       font-weight: 600;
     }
-    /* Five tabs fit on one line even when a scrollbar takes 15px of the 380px panel. */
-    .engines { display: flex; flex-wrap: wrap; gap: 2px 6px; min-width: 0; white-space: nowrap; }
+    .engines { display: flex; flex-wrap: wrap; gap: 2px 4px; min-width: 0; white-space: nowrap; font-size: 12px; }
+    .engines .engine { padding: 4px 1px; }
+    #muse .limits { grid-template-columns: 1fr; }
+    #muse .account { margin-top: 10px; }
     .engine[hidden] { display: none; }
     .report-link {
       flex: none;
@@ -242,9 +244,25 @@
         <button class="engine" data-engine="grok" aria-pressed="false">Grok</button>
         <button class="engine" data-engine="antigravity" aria-pressed="false" hidden>Antigravity</button>
         <button class="engine" data-engine="opencode" aria-pressed="false" hidden>OpenCode</button>
+        <button class="engine" data-engine="muse" aria-pressed="false">Muse</button>
       </nav>
       <button type="button" class="report-link" id="open-report" title="所有工具的日趋势、项目、会话和模型明细">报表</button>
     </div>
+    <section id="muse" hidden aria-label="Muse 额度">
+      <div class="headline">
+        <div><div class="cost-label">本周已用</div><div class="big" id="muse-percent">—</div></div>
+        <button type="button" class="report-link" id="muse-refresh">刷新额度</button>
+      </div>
+      <div class="sub" id="muse-reset"></div>
+      <div class="limits" id="muse-limits"></div>
+      <section class="account" aria-label="Muse 账户连接">
+        <div class="account-copy"><strong class="account-title" id="muse-title"></strong><span class="account-detail" id="muse-detail"></span></div>
+        <button type="button" class="account-button" id="muse-account"></button>
+      </section>
+      <div id="muse-feedback" role="status" aria-live="polite"></div>
+      <p class="note">每 5 分钟同步一次。Muse 仅提供账户额度，不提供分模型用量、费用或会话明细。</p>
+    </section>
+    <div id="usage-detail">
     <div class="headline">
       <div>
         <div class="cost-label" id="cost-label">今日等价值</div>
@@ -281,6 +299,7 @@
     <div id="sessions"></div>
     <div class="feedback" id="feedback" role="status" aria-live="polite"></div>
     <p class="note" id="note"></p>
+    </div>
   </div>
 
   <script>
@@ -301,7 +320,7 @@
       opencode: { name: 'OpenCode', costLabel: '记录金额', requests: '请求', note: () => 'OpenCode 自己按 models.dev 价格记下的金额（订阅和本地模型记为 0）' },
     };
     // The original three always show; a newer source only once its data exists here.
-    const alwaysShown = new Set(['claude', 'codex', 'grok']);
+    const alwaysShown = new Set(['claude', 'codex', 'grok', 'muse']);
     const esc = (value) => String(value).replace(/[&<>"']/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]);
     const windowLabel = (minutes) =>
       minutes % 1440 === 0 ? minutes / 1440 + 'd' : minutes % 60 === 0 ? minutes / 60 + 'h' : minutes + 'm';
@@ -361,12 +380,67 @@
     let ledgerBusy = false;
     let closeTimer;
 
+    const museButton = document.getElementById('muse-account');
+    const museRefresh = document.getElementById('muse-refresh');
+    let museBusy = false;
+    async function museAction(action) {
+      if (museBusy) return;
+      museBusy = true;
+      const feedback = document.getElementById('muse-feedback');
+      feedback.textContent = '';
+      render();
+      try {
+        await window.api.museAccount(action);
+        latest = await window.api.getUsage();
+      } catch {
+        feedback.textContent = 'Muse 操作失败，请重试。';
+      } finally {
+        museBusy = false;
+        render();
+      }
+    }
+    museButton.onclick = () => museAction(latest.muse && !latest.muse.error ? 'disconnect' : 'connect');
+    museRefresh.onclick = () => museAction('refresh');
+
+    function limitCard([label, value], stale, subtitle) {
+      const pct = Math.round(value.usedPercentage);
+      const level = pct >= 95 ? 'danger' : pct >= 80 ? 'warn' : '';
+      const reset = value.resetsAt ? `${value.resetEstimated ? '≈ ' : ''}${untilReset(value.resetsAt)}` : '';
+      const detail = [stale ? '数据已过期' : '', subtitle || reset].filter(Boolean).join(' · ');
+      return `<div class="limit ${stale ? 'stale' : ''}">
+        <div class="limit-head"><strong>${label}</strong><span>${pct}% 已用</span></div>
+        <div class="bar"><i class="${level}" style="width:${Math.min(100, Math.max(0, pct))}%"></i></div>
+        ${detail ? `<div class="reset ${stale ? 'warning' : ''}" title="${value.resetsAt ? resetAtText(value.resetsAt) : ''}">${detail}</div>` : ''}
+      </div>`;
+    }
+
+    function renderMuse(muse) {
+      const connected = Boolean(muse && !muse.error);
+      document.getElementById('muse-percent').textContent = connected ? Math.round(muse.usedPercentage) + '%' : '—';
+      document.getElementById('muse-reset').textContent = muse?.resetsAt ? resetAtText(muse.resetsAt) : '周额度';
+      document.getElementById('muse-limits').innerHTML = connected
+        ? limitCard(['周额度', muse], muse.stale)
+          + (muse.extra ? limitCard(['额外 tokens', muse.extra], muse.stale, esc(muse.extra.label)) : '')
+        : '';
+      document.getElementById('muse-title').textContent = connected ? 'Muse 账户已连接' : '连接 Muse 账户';
+      document.getElementById('muse-detail').textContent = connected
+        ? (muse.stale ? '同步失败，显示上次数据 · ' : '') + new Date(muse.updatedAt).toLocaleString('zh-CN') + ' 更新'
+        : muse?.error || '通过 Muse 官网登录，登录完成后关闭窗口';
+      museButton.textContent = connected ? '断开' : '连接';
+      museButton.classList.toggle('disconnect', connected);
+      museButton.disabled = museBusy;
+      museRefresh.disabled = museBusy || !muse;
+    }
+
     function render() {
       if (!latest) return;
       document.querySelectorAll('.engine').forEach((button) => {
         const id = button.dataset.engine;
         button.hidden = !alwaysShown.has(id) && !(latest[id] && latest[id].detected) && selected !== id;
       });
+      document.getElementById('muse').hidden = selected !== 'muse';
+      document.getElementById('usage-detail').hidden = selected === 'muse';
+      if (selected === 'muse') return renderMuse(latest.muse);
       const usage = latest[selected];
       const info = providerInfo[selected];
       const isClaude = selected === 'claude';
@@ -379,7 +453,8 @@
       if (document.activeElement !== rangeInput) rangeInput.value = rangeDays;
       rangeInput.disabled = rangeBusy;
       document.getElementById('date').textContent = usage.date;
-      document.getElementById('cost-label').textContent = `${rangeLabel}${info.costLabel}`;
+      const coverage = unknown.size ? '部分模型缺价' : isClaude && usage.costCoverage === 'partial' ? '仅含本地明细' : '';
+      document.getElementById('cost-label').textContent = `${rangeLabel}${info.costLabel}` + (coverage ? ' · ' + coverage : '');
       document.getElementById('cost').textContent = costText(usage, isClaude, unknown);
       document.getElementById('totals').textContent = costUnavailable
         ? desktopChatDetected
@@ -421,18 +496,7 @@
           : `<div class="limit credits" title="${esc(resetCreditsTooltip(resetCredits))}"><strong>重置卡</strong><span>剩余 ${resetCredits.availableCount} 次</span>${resetCredits.nextExpiresAt ? `<span class="reset">${expiryText(resetCredits.nextExpiresAt)}</span>` : ''}</div>`;
       const limitsEl = document.getElementById('limits');
       limitsEl.hidden = limits.length === 0 && !credits && !resetCredits;
-      limitsEl.innerHTML = limits.map(([label, value]) => {
-        const pct = Math.round(value.usedPercentage);
-        const level = pct >= 95 ? 'danger' : pct >= 80 ? 'warn' : '';
-        const reset = value.resetsAt ? `${value.resetEstimated ? '≈ ' : ''}${untilReset(value.resetsAt)}` : '';
-        const stale = Boolean(usage.rateLimits && usage.rateLimits.stale);
-        const detail = [stale ? '数据已过期' : '', reset].filter(Boolean).join(' · ');
-        return `<div class="limit ${stale ? 'stale' : ''}">
-          <div class="limit-head"><strong>${label}</strong><span>${pct}% 已用</span></div>
-          <div class="bar"><i class="${level}" style="width:${Math.min(100, Math.max(0, pct))}%"></i></div>
-          ${detail ? `<div class="reset ${stale ? 'warning' : ''}" title="${value.resetsAt ? resetAtText(value.resetsAt) : ''}">${detail}</div>` : ''}
-        </div>`;
-      }).join('') + creditsRow + resetCreditsRow;
+      limitsEl.innerHTML = limits.map((item) => limitCard(item, usage.rateLimits?.stale)).join('') + creditsRow + resetCreditsRow;
 
       if (usage.auth) claudeAuth = usage.auth;
       const account = document.getElementById('claude-account');
@@ -534,7 +598,7 @@
           : '',
         isClaude && usage.costCoverage === 'partial' ? '金额仅统计本机 Claude Code/Cowork，可能不完整' : '',
         isClaude && usage.appRunning ? 'Claude Desktop 当前正在运行' : '',
-        unknown.size ? `${unknown.size} 个模型价格不可用，合计金额不完整` : '',
+        unknown.size ? `缺少定价，未计入金额：${[...unknown].join('、')}` : '',
         usage.dataStatus?.state !== 'ok' ? usage.dataStatus.message : '',
         accountUsage.error || '',
         usage.rateLimits?.stale ? '额度数据已超过 15 分钟未更新' : '',

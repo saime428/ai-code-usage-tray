@@ -1,7 +1,7 @@
 {
   "about": "USD per 1M tokens, official standard API list prices. Installed apps (1.5.0+) download this exact file from GitHub main at launch and once a day, so a push here reaches them without a release. Keep the path, bump snapshot on every change, never drop a row, and use a new schema number if an existing field changes meaning. How to edit: README, Updating the price table.",
   "schema": 1,
-  "snapshot": "2026-12-05",
+  "snapshot": "2026-12-16",
   "claude": {
     "claude-fable-5-2": { "input": 8, "output": 40, "cacheRead": 0.025, "fast": 2 },
     "claude-mythos-5-2": { "input": 8, "output": 40, "cacheRead": 0.025, "fast": 2 },
@@ -27,6 +27,7 @@
     "claude-3-5-haiku": { "input": 0.8, "output": 4, "legacy": true }
   },
   "codex": {
+    "gpt-6.3-astra": { "input": 8, "cachedInput": 0.4, "output": 40 },
     "gpt-6.2-astra": { "input": 8, "cachedInput": 0.4, "output": 40 },
     "gpt-6.2-sol": { "input": 2, "cachedInput": 0.1, "output": 10 },
     "gpt-6-astra": { "input": 10, "cachedInput": 1, "output": 50 },

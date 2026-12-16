@@ -5,7 +5,7 @@
 <h1 align="center">AI Code Usage Tray</h1>
 
 <p align="center">
-  A local-first Windows tray monitor for the usage, quotas, accounts and session activity of Claude Code / Desktop, Codex CLI / Desktop, Grok CLI, Antigravity and OpenCode — with a usage report across all of them.
+  A local-first Windows tray monitor for Claude Code / Desktop, Codex CLI / Desktop, Grok CLI, Antigravity, OpenCode and Muse, with cross-tool reports and subscription quota estimates.
 </p>
 
 <p align="center">
@@ -31,7 +31,7 @@
 
 | | |
 | --- | --- |
-| **Five tools in one place** | Claude Code, Claude Desktop, Codex CLI/Desktop, Grok CLI, Antigravity (IDE and CLI) and OpenCode share one panel. Antigravity and OpenCode tabs appear once their data exists on this machine. |
+| **Six tools in one place** | Switch between Claude, Codex, Grok, Antigravity, OpenCode and Muse. Antigravity and OpenCode tabs appear once their data exists on this machine. |
 | **Usage report** | A resizable report window across every tool: daily trend, hour of day, per tool, per project, the costliest sessions and per model, against the previous period. Exports to CSV. Also on the command line. |
 | **Independent date ranges** | Each provider gets its own 1–90 day range. |
 | **Quota windows** | 5h / 7d usage percentages, reset times and data freshness. With a Claude account connected, the Fable window appears when available; while Antigravity runs, its Gemini and Claude/GPT windows too. A Codex account with credits shows its balance. |
@@ -44,6 +44,12 @@
 | **Zero API keys** | Local mode needs no API key. Claude OAuth is optional, for more accurate quotas. |
 
 ## What's new
+
+### v1.9.0
+
+- Connect Muse in its own tab and track weekly quota in the floating bar. Reports and CSV include daily quota readings and partial message counts from the local main chat cache.
+- The subscription view estimates total and remaining tokens and API-equivalent value by model group and reset window. Model mix and usage on other devices affect these estimates.
+- Added GPT-6.3 Astra pricing, repaired Gemini price checks and clarified when costs exclude local activity or unpriced models.
 
 ### v1.8.1
 
@@ -202,6 +208,10 @@ npm run -s usage -- --days 30 --csv > usage.csv
 In Windows PowerShell 5.1, `>` writes UTF-16; use `| Out-File -Encoding utf8 usage.csv` there, or run it from `cmd` or PowerShell 7.
 
 ## Where the data comes from
+
+**Muse** has a separate panel tab. Connect from the tab, select a profile location and sign in on the website. Close the login window to sync. Disconnect clears the dedicated session's sign-in state. The app checks every five minutes and on manual refresh. The floating bar and reports include Muse. Its internal web interface may change. Reports and CSV show daily quota readings and partial message counts from the local Windows main chat cache. Desktop and web accounts may differ. Unavailable token counts and costs stay blank.
+
+**Subscription estimates** divide locally observed usage by the used fraction for the current window and model group. Inspired by [agy-powertools](https://github.com/WhiteBr1ck/agy-powertools/blob/main/lib/quota.mjs), estimates require 1% spent and three local requests. Missing prices suppress dollar estimates. Codex and Grok omit a partial first hour. Changes in model mix, multiple accounts, other devices or incomplete local logs can skew the result.
 
 | Client | Local source | Data provided |
 | --- | --- | --- |

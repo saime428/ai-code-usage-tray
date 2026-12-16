@@ -5,7 +5,7 @@
 <h1 align="center">AI Code Usage Tray</h1>
 
 <p align="center">
-  本地优先的 Windows 托盘监视器，用来查看 Claude Code / Desktop、Codex CLI / Desktop、Grok CLI、Antigravity 和 OpenCode 的用量、额度、账号和会话状态，并提供跨工具的用量报表。
+  本地优先的 Windows 托盘监视器，支持 Claude Code / Desktop、Codex CLI / Desktop、Grok CLI、Antigravity、OpenCode 和 Muse，提供跨工具用量报表和订阅额度估算。
 </p>
 
 <p align="center">
@@ -31,7 +31,7 @@
 
 | | |
 | --- | --- |
-| **五个工具一处查看** | Claude Code、Claude Desktop、Codex CLI/Desktop、Grok CLI、Antigravity（IDE 和 CLI）和 OpenCode 放在同一面板。Antigravity、OpenCode 的页签在本机有数据时才出现。 |
+| **六个工具一处查看** | 在同一面板切换 Claude、Codex、Grok、Antigravity、OpenCode 和 Muse。Antigravity 和 OpenCode 的页签在本机有数据时才出现。 |
 | **用量报表** | 一个可调大小的报表窗口，覆盖所有工具：日趋势、时段分布、按工具、按项目、最贵的会话和按模型，并和上一周期对比。可以导出 CSV，命令行也能看。 |
 | **独立日期范围** | 每个来源可以各自选最近 1–90 天，互不影响。 |
 | **额度窗口** | 显示 5h / 7d 使用比例、重置时间和数据更新时间。连上 Claude 账户后，有数据也会显示 Fable 窗口；Antigravity 开着时，也显示它的 Gemini 和 Claude/GPT 额度。Codex 账号有点数时显示余额。 |
@@ -44,6 +44,12 @@
 | **零 API Key** | 本地模式不需要 API Key。Claude OAuth 是可选项，用来读更准的额度。 |
 
 ## 最新更新
+
+### v1.9.0
+
+- Muse 独立标签支持网页登录、断开和刷新。悬浮条可显示周额度，报表和 CSV 可查看每日额度记录与本机主聊天缓存的部分消息统计。
+- 报表新增「订阅额度」，按模型组和重置周期估算总量、剩余 Token 和参考金额。估算会受其他设备用量及模型组合变化影响。
+- 补齐 GPT-6.3 Astra 定价，修复 Gemini 官网价格校验。面板区分模型缺价和本地明细不全。
 
 ### v1.8.1
 
@@ -200,6 +206,14 @@ npm run -s usage -- --days 30 --csv > usage.csv
 Windows PowerShell 5.1 的 `>` 默认写成 UTF-16；在那里改用 `| Out-File -Encoding utf8 usage.csv`，或者在 `cmd`、PowerShell 7 里运行。
 
 ## 数据从哪里来
+
+**Muse** 在主面板有独立标签。点「连接」选择登录资料的存放位置，在官网完成登录后关闭窗口。每 5 分钟同步周额度、重置时间和额外 tokens，也可以点「刷新额度」。点「断开」会清除专用网页会话的登录状态。网页内部接口可能随官网更新而失效。
+
+悬浮条和报表可单独勾选 Muse。展开报表里的 Muse 可查看各日最后记录的额度和 Windows 桌面主聊天缓存中的用户、助手消息数。缓存只有部分历史，桌面账号和网页账号可能不同。CSV 单列这些指标，未知费用、模型、请求和 token 留空。额度从连接后开始记录，保留最近 90 个采样日。同一资料目录切换账号会沿用该目录的额度历史。
+
+**订阅额度** 按工具、模型组及当前重置周期分别统计。参考 [agy-powertools 的额度估算](https://github.com/WhiteBr1ck/agy-powertools/blob/main/lib/quota.mjs)，以本机周期用量除以已用比例估算总量，再乘剩余比例估算可用量。至少已用 1% 且有 3 次本机记录才显示估算，缺价时只估 token。Codex、Grok 按小时汇总，跳过起始的不足一小时。跨设备、换账号、模型组合变化和本机日志缺失都会影响估算。金额是用量参考值，不能当作账单。
+
+**价格更新** 读取仓库主分支的 `lib/prices.json`。勾选自动更新时，启动 10 秒后、每天以及右键「刷新」时检查。菜单显示实际使用的快照日期。「仅含本地明细」表示未覆盖全部用量，「部分模型缺价」时面板底部列出缺价模型。
 
 | 客户端 | 本地来源 | 可提供的数据 |
 | --- | --- | --- |
